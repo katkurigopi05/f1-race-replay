@@ -1,4 +1,10 @@
 import { F1Scene3D } from "/static/scene3d.js?v=2";
+import {
+  NullScene3D,
+  WEBGL_UNAVAILABLE_MESSAGE,
+  showViewportNotice,
+  watchContextLoss,
+} from "/static/viewport-fallback.js?v=2";
 
 const TYRE_LETTERS = { 0: "S", 1: "M", 2: "H", 3: "I", 4: "W" };
 
@@ -29,13 +35,24 @@ class PitWall3DApp {
     this.lastUiUpdate = 0;
     this.isScrubbing = false;
 
-    this.scene3d = new F1Scene3D(document.getElementById("viewport"), (idx) => {
-      this.selectDriver(idx);
-    });
+    this.scene3d = this._createScene(document.getElementById("viewport"));
 
     this._cacheDom();
     this._bindEvents();
     this._init();
+  }
+
+  // A 3D failure (no WebGL) must not take the controls, calendar and timing down with it
+  _createScene(container) {
+    try {
+      const scene = new F1Scene3D(container, (idx) => this.selectDriver(idx));
+      watchContextLoss(scene.renderer.domElement, container);
+      return scene;
+    } catch (err) {
+      console.error("3D view unavailable:", err);
+      showViewportNotice(container, WEBGL_UNAVAILABLE_MESSAGE);
+      return new NullScene3D();
+    }
   }
 
   _cacheDom() {
@@ -253,8 +270,10 @@ class PitWall3DApp {
         const status = await res.json();
         this._updateAuthUi(status.auth);
 
-        const years = status.years || [2025, 2024, 2023, 2022];
-        const preferredYear = years.includes(2024) ? 2024 : years[0];
+        // Default to the season the server reports, not a hard-coded year
+        const currentSeason = status.current_season ?? new Date().getFullYear();
+        const years = status.years?.length ? status.years : [currentSeason];
+        const preferredYear = years.includes(currentSeason) ? currentSeason : years[0];
         this.elYear.innerHTML = years
           .map((y) => `<option value="${y}" ${y === preferredYear ? "selected" : ""}>${y}</option>`)
           .join("");
@@ -318,15 +337,19 @@ class PitWall3DApp {
         this.elEvent.innerHTML = `<option value="">No events found</option>`;
         return;
       }
-      this.elEvent.innerHTML = events
-        .map(
-          (ev) =>
-            `<option value="${ev.round_number}" data-type="${ev.type || ""}">R${ev.round_number} — ${ev.event_name} (${ev.country})</option>`
-        )
-        .join("");
+      const now = Date.now();
+      this.elEvent.innerHTML = events.map((ev) => this._eventOptionHtml(ev, now)).join("");
     } catch (err) {
       this.elEvent.innerHTML = `<option value="">Schedule unavailable</option>`;
     }
+  }
+
+  // A round whose race hasn't started has no timing data yet, so it is shown but can't be picked
+  _eventOptionHtml(ev, now) {
+    const raceStart = Date.parse(ev.session_dates?.Race ?? ev.date);
+    const isUpcoming = raceStart > now;
+    const label = `R${ev.round_number} — ${ev.event_name} (${ev.country})${isUpcoming ? " · upcoming" : ""}`;
+    return `<option value="${ev.round_number}" data-type="${ev.type || ""}"${isUpcoming ? " disabled" : ""}>${label}</option>`;
   }
 
   async _loadDemo() {
