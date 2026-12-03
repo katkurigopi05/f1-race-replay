@@ -29,6 +29,15 @@ export class NullScene3D {
   setShowDrsZones() {}
   setShowCorners() {}
   setShowTrail() {}
+  setShowCrowds() {}
+  setShowWeather() {}
+  setWeather() {}
+
+  // No 3D positions: the sound falls back to the selected car's engine alone
+  audioView() {
+    return null;
+  }
+
   selectDriver() {}
   loadSessionScene() {}
   updateFrame() {}

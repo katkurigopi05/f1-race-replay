@@ -1,6 +1,8 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { CSS2DRenderer, CSS2DObject } from "three/addons/renderers/CSS2DRenderer.js";
+import { Trackside } from "./trackside3d.js";
+import { WeatherFX } from "./weather3d.js";
 
 const TYRE_RING_COLORS = {
   0: 0xff2d20, // SOFT (Red)
@@ -342,6 +344,13 @@ export class F1Scene3D {
     this.carsGroup = new THREE.Group();
     this.scene.add(this.trackGroup, this.drsGroup, this.cornerGroup, this.carsGroup);
 
+    this.weatherFx = new WeatherFX(this.scene, { sunLight: this.sunLight, hemiLight: this.hemiLight });
+    this.trackside = new Trackside(this.scene);
+    this.roadMat = null;
+    this._scForward = new THREE.Vector3(0, 0, 1);
+    this._scSpeedKph = 0;
+    this._audioRight = new THREE.Vector3(1, 0, 0);
+
     // Trail ribbon behind selected driver
     this.trailPositions = new Float32Array(90 * 3);
     this.trailGeo = new THREE.BufferGeometry();
@@ -411,8 +420,8 @@ export class F1Scene3D {
   }
 
   _setupLightingAndEnvironment() {
-    const hemi = new THREE.HemisphereLight(0x9ec5ff, 0x18221c, 0.95);
-    this.scene.add(hemi);
+    this.hemiLight = new THREE.HemisphereLight(0x9ec5ff, 0x18221c, 0.95);
+    this.scene.add(this.hemiLight);
 
     this.sunLight = new THREE.DirectionalLight(0xfff4e0, 2.2);
     this.sunLight.position.set(420, 780, 360);
@@ -460,6 +469,7 @@ export class F1Scene3D {
     this.rawTrack = meta.track;
     this._rebuildTrackGeometry();
     this._rebuildCars(meta.drivers);
+    this.trackside.rebuild(this.rawTrack, this.elevScale);
     this.trailHistory = [];
 
     // Frame the whole 3D circuit nicely in Orbit mode
@@ -468,6 +478,7 @@ export class F1Scene3D {
     const spanZ = Math.max(200, b.max_z - b.min_z);
     const maxSpan = Math.max(spanX, spanZ);
     this._circuitSpan = maxSpan;
+    this.weatherFx.layoutForCircuit((b.min_x + b.max_x) / 2, (b.min_z + b.max_z) / 2, maxSpan);
 
     this.controls.target.set(0, (b.max_y * this.elevScale) * 0.3, 0);
     this.camera.position.set(0, maxSpan * 0.62, maxSpan * 0.72);
@@ -600,6 +611,7 @@ export class F1Scene3D {
       metalness: 0.12,
       side: THREE.DoubleSide,
     });
+    this.roadMat = roadMat;
     const roadMesh = new THREE.Mesh(roadGeo, roadMat);
     roadMesh.receiveShadow = true;
     this.trackGroup.add(roadMesh);
@@ -794,6 +806,20 @@ export class F1Scene3D {
   setElevationScale(val) {
     this.elevScale = val;
     this._rebuildTrackGeometry();
+    this.trackside.rebuild(this.rawTrack, val);
+  }
+
+  /** Weather sample in effect now (from the session's weather timeline), or null. */
+  setWeather(sample) {
+    this.weatherFx.setConditions(sample);
+  }
+
+  setShowWeather(show) {
+    this.weatherFx.setEnabled(show);
+  }
+
+  setShowCrowds(show) {
+    this.trackside.setVisible(show);
   }
 
   setCarScale(val) {
@@ -862,6 +888,11 @@ export class F1Scene3D {
       this.scMesh.visible = true;
       this.scMesh.scale.setScalar(this.carScale);
       this.scMesh.position.set(scX, scY + 0.08, scZ);
+      const scFrameDt = floats[h1] - floats[h0];
+      if (scFrameDt > 0 && Number.isFinite(floats[h1 + 2])) {
+        const scStep = Math.hypot(floats[h1 + 2] - scX0, floats[h1 + 4] - floats[h0 + 4]);
+        this._scSpeedKph = (scStep / scFrameDt) * 3.6;
+      }
 
       const hLook = fLook * frameStride;
       if (Number.isFinite(floats[hLook + 2])) {
@@ -876,6 +907,7 @@ export class F1Scene3D {
           this._up.crossVectors(this._fwd, this._right).normalize();
           this._basisMat.makeBasis(this._right, this._up, this._fwd);
           this.scMesh.quaternion.setFromRotationMatrix(this._basisMat);
+          this._scForward.copy(this._fwd);
         }
       }
       // Flash amber lightbar
@@ -999,8 +1031,41 @@ export class F1Scene3D {
       this.controls.update();
     }
 
+    this.weatherFx.update(dtWall, this.camera, this._focusPoint());
+    this.trackside.update(dtWall, this.weatherFx.wind, this.camera.position);
+    this._applyTrackWetness(this.weatherFx.wetness);
+
     this.renderer.render(this.scene, this.camera);
     this.labelRenderer.render(this.scene, this.camera);
+  }
+
+  // What the camera is looking at: the followed car in the chase views, else the orbit target
+  _focusPoint() {
+    const sel = this.carEntries[this.selectedDriverIdx];
+    return !this.controls.enabled && sel && sel.visible ? sel.pos : this.controls.target;
+  }
+
+  /** Positions the sound mix needs: camera, focus, cars, safety car, grandstands and rain. */
+  audioView() {
+    return {
+      camera: this.camera.position,
+      right: this._audioRight.setFromMatrixColumn(this.camera.matrixWorld, 0),
+      focus: this._focusPoint(),
+      cars: this.carEntries.map((e) => ({ pos: e.pos, forward: e.forward, visible: e.visible })),
+      safetyCar: this.scMesh.visible
+        ? { pos: this.scMesh.position, forward: this._scForward, speedKph: this._scSpeedKph }
+        : null,
+      stands: this.trackside.group.visible ? this.trackside.standCentres : [],
+      rain: this.weatherFx.current.rainAmount,
+    };
+  }
+
+  // Wet asphalt is darker and shinier: lower roughness picks up the sun's highlight
+  _applyTrackWetness(wetness) {
+    if (!this.roadMat) return;
+    this.roadMat.roughness = 0.78 - 0.5 * wetness;
+    this.roadMat.metalness = 0.12 + 0.18 * wetness;
+    this.roadMat.color.setScalar(1 - 0.3 * wetness);
   }
 
   _updateActiveCamera(sel, dt) {

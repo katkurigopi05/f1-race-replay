@@ -1,10 +1,15 @@
-import { F1Scene3D } from "/static/scene3d.js?v=2";
+import { F1Scene3D } from "/static/scene3d.js?v=4";
 import {
   NullScene3D,
   WEBGL_UNAVAILABLE_MESSAGE,
   showViewportNotice,
   watchContextLoss,
-} from "/static/viewport-fallback.js?v=2";
+} from "/static/viewport-fallback.js?v=4";
+import { WeatherHud } from "/static/weather-hud.js";
+import { conditionAt } from "/static/weather-model.js";
+import { carTelemetryAt } from "/static/frame-telemetry.js";
+import { RaceAudio } from "/static/race-audio.js";
+import { SoundControls } from "/static/sound-controls.js";
 
 const TYRE_LETTERS = { 0: "S", 1: "M", 2: "H", 3: "I", 4: "W" };
 
@@ -14,12 +19,6 @@ function formatRaceClock(seconds) {
   const mins = Math.floor((s % 3600) / 60);
   const secs = s % 60;
   return `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
-}
-
-function compassDir(deg) {
-  if (deg === null || deg === undefined || Number.isNaN(deg)) return "";
-  const dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
-  return dirs[Math.round(((deg % 360) / 45)) % 8];
 }
 
 class PitWall3DApp {
@@ -71,11 +70,17 @@ class PitWall3DApp {
     this.elRcFeed = document.getElementById("rc-feed");
 
     // Weather
-    this.elWTrack = document.getElementById("w-track");
-    this.elWAir = document.getElementById("w-air");
-    this.elWHum = document.getElementById("w-hum");
-    this.elWWind = document.getElementById("w-wind");
-    this.elWRain = document.getElementById("w-rain");
+    this.weatherHud = new WeatherHud(document.getElementById("weather-card"));
+
+    // Sound: off until the speaker is clicked (browsers only start audio after a click)
+    this.raceAudio = new RaceAudio();
+    this.soundControls = new SoundControls(this.raceAudio, {
+      root: document.getElementById("volume-control"),
+      button: document.getElementById("toggle-sound"),
+      slider: document.getElementById("sound-volume"),
+      readout: document.getElementById("sound-volume-value"),
+      sceneLabel: document.getElementById("sound-scene"),
+    });
     this.elWElev = document.getElementById("w-elev");
 
     // Telemetry Pod
@@ -149,6 +154,8 @@ class PitWall3DApp {
     this._bindToggle("toggle-drs", (on) => this.scene3d.setShowDrsZones(on));
     this._bindToggle("toggle-corners", (on) => this.scene3d.setShowCorners(on));
     this._bindToggle("toggle-trail", (on) => this.scene3d.setShowTrail(on));
+    this._bindToggle("toggle-crowds", (on) => this.scene3d.setShowCrowds(on));
+    this._bindToggle("toggle-weather", (on) => this.scene3d.setShowWeather(on));
 
     // Transport buttons
     this.elBtnPlay.addEventListener("click", () => this.togglePlay());
@@ -206,6 +213,8 @@ class PitWall3DApp {
         document.getElementById("toggle-drs").click();
       } else if (e.key === "l" || e.key === "L") {
         document.getElementById("toggle-tags").click();
+      } else if (e.key === "m" || e.key === "M") {
+        this.soundControls.toggle();
       } else if (e.key === "c" || e.key === "C") {
         const modes = ["orbit", "chase", "onboard", "heli", "top"];
         const next = modes[(modes.indexOf(this.scene3d.cameraMode) + 1) % modes.length];
@@ -513,14 +522,46 @@ class PitWall3DApp {
         fmt.floats_per_slot,
         dt
       );
+      this.raceAudio.update(() => this._audioSnapshot(), {
+        isPlaying: this.isPlaying && !this.isScrubbing,
+        speed: this.playbackSpeed,
+      });
 
       if (now - this.lastUiUpdate > 85) {
         this.lastUiUpdate = now;
         this._refreshHud(false);
+        this.soundControls.refreshLabel();
       }
     }
 
     requestAnimationFrame((t) => this._tick(t));
+  }
+
+  // Everything the sound mix needs for this frame: telemetry from the replay buffer and,
+  // when the 3D view is running, positions from the scene
+  _audioSnapshot() {
+    const fmt = this.meta.buffer_format;
+    const telemetry = carTelemetryAt(this.floats, this.frameIndex, fmt.slots_per_frame, fmt.floats_per_slot);
+    const view = this.scene3d.audioView();
+    return {
+      mode: this.scene3d.cameraMode,
+      selected: this.selectedDriverIdx,
+      camera: view?.camera ?? null,
+      right: view?.right ?? null,
+      focus: view?.focus ?? null,
+      cars: telemetry.map((t) => {
+        const car = view?.cars[t.id];
+        return {
+          ...t,
+          present: t.present && (!view || Boolean(car?.visible)),
+          pos: car?.pos ?? null,
+          forward: car?.forward ?? null,
+        };
+      }),
+      safetyCar: view?.safetyCar ?? null,
+      stands: view?.stands ?? [],
+      rain: view?.rain ?? 0,
+    };
   }
 
   _refreshHud(force) {
@@ -662,21 +703,10 @@ class PitWall3DApp {
       }
     });
 
-    // Weather lookup
-    const wt = this.meta.weather_timeline || [];
-    if (wt.length > 0) {
-      let curW = wt[0];
-      for (let i = 0; i < wt.length; i++) {
-        if (wt[i].t <= raceT) curW = wt[i];
-        else break;
-      }
-      this.elWTrack.textContent = curW.track_temp != null ? `${curW.track_temp.toFixed(1)}°C` : "--";
-      this.elWAir.textContent = curW.air_temp != null ? `${curW.air_temp.toFixed(1)}°C` : "--";
-      this.elWHum.textContent = curW.humidity != null ? `${Math.round(curW.humidity)}%` : "--";
-      this.elWWind.textContent =
-        curW.wind_speed != null ? `${curW.wind_speed.toFixed(1)} ${compassDir(curW.wind_direction)}` : "--";
-      this.elWRain.textContent = curW.rain_state || "DRY";
-    }
+    // Weather: HUD card and the 3D scene follow the sample in effect at this race time
+    const weather = conditionAt(this.meta.weather_timeline, raceT);
+    this.weatherHud.update(weather);
+    this.scene3d.setWeather(weather);
 
     // Race Control Feed (latest 5 messages up to current race time)
     const msgs = this.meta.race_control_messages || [];
