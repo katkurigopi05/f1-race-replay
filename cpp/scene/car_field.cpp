@@ -9,7 +9,6 @@ namespace f1 {
 namespace {
 
 constexpr double kRideLift = 0.08;          // the road is drawn this far above its centre line
-constexpr double kWheelSpinPerMetre = 2.8;  // radians
 constexpr double kTeleportM = 25;
 
 // Fields of a car's slot in the replay buffer
@@ -40,8 +39,8 @@ double FrameCursor::blend(int slot, int field) const {
 
 // ---- Cars ----
 
-CarState::CarState(gfx::Node& parent, const Driver& d, gfx::NodePtr contactShadow)
-    : driver(d), color(gfx::parseHexColor(d.color, 0xe10600)), rig(parent, color, std::move(contactShadow)), pose(suspension.pose()) {}
+CarState::CarState(gfx::Node& parent, const Driver& d, const Livery& livery, gfx::NodePtr contactShadow)
+    : driver(d), color(livery.paint), rig(parent, livery, std::move(contactShadow)), pose(suspension.pose()) {}
 
 CarField::CarField(gfx::Node& parent) : group_(parent.addGroup()), fleet_(parent), shadowMap_(paintContactShadow()) {
   gfx::Geometry shape = gfx::plane(2.75, 6.4);
@@ -67,7 +66,7 @@ void CarField::rebuild(const Session& session, double scale) {
   cars_.clear();
   std::vector<const CarRig*> rigs;
   for (const Driver& driver : session.drivers) {
-    cars_.push_back(std::make_unique<CarState>(*group_, driver, makeContactShadow()));
+    cars_.push_back(std::make_unique<CarState>(*group_, driver, liveryFor(driver, cars_.size()), makeContactShadow()));
     CarState& car = *cars_.back();
     car.suspension.enabled = isSuspensionEnabled_;
     car.rig.setScale(scale);

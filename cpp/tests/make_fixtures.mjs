@@ -4,12 +4,12 @@
 import { writeFileSync } from "node:fs";
 
 const web = (file) => import(new URL(`../../src/web/static/${file}`, import.meta.url));
-const [suspension, terrain, shadows, sky, weather, surfaces, clouds, sparks, telemetry, audio, layout, edges, details, venues, scenarios] =
+const [suspension, terrain, shadows, sky, weather, surfaces, clouds, sparks, telemetry, audio, layout, edges, details, venues, scenarios, liveries] =
   await Promise.all([
     "suspension-physics.js", "terrain-deformation-model.js", "soft-shadows-model.js", "hdri-sky-model.js",
     "weather-model.js", "surface-recipes.js", "cloud-noise.js", "sparks-model.js", "frame-telemetry.js",
     "race-audio-model.js", "trackside-layout.js", "circuit-edge-layout.js", "circuit-details.js", "venue-profiles.js",
-    "race-scenarios.js",
+    "race-scenarios.js", "liveries.js",
   ].map(web));
 
 // Repeatable "random" numbers
@@ -182,6 +182,20 @@ function venueCases() {
   });
 }
 
+/** Every team with a scheme of its own, the awkward names, and teams nobody has heard of. */
+function liveryCases() {
+  const teams = [
+    "Racing Bulls", "Red Bull Racing", "Ferrari", "Mercedes", "McLaren", "Aston Martin", "Alpine", "Williams", "Haas F1 Team",
+    "Kick Sauber", "Alfa Romeo Racing", "AlphaTauri", "Toro Rosso", "Renault", "Racing Point", "Force India", "Audi", "Cadillac",
+    "RB", "RB F1 Team", "Visa Cash App RB", "Harbour", "RBX", "", "New Team",
+  ];
+  return teams.map((team, index) => {
+    const color = index % 5 === 4 ? "" : `#${Math.floor(random(0, 0xffffff)).toString(16).padStart(6, "0")}`;
+    const output = liveries.liveryFor({ team, color }, index);
+    return { team, color, index, output: { ...output, paint: Number.parseInt(output.paint.slice(1), 16) } };
+  });
+}
+
 const surfaceNames = Object.keys(surfaces.SURFACES);
 const fixtures = {
   suspension: suspensionCases(), dynamics: dynamicsCases(), terrain: terrainCase(), shadows: shadowCases(), weather: weatherCases(),
@@ -203,6 +217,7 @@ const fixtures = {
   },
   scenarios: [2023, 2024, 2025].flatMap((year) => times(24, (i) => i + 1).flatMap((round) => ["R", "S", "Q"].map((type) => (
     { year, round, type, output: scenarios.scenarioForSession(year, round, type) })))),
+  liveries: liveryCases(),
   telemetry: telemetryCase(), audio: audioCases(), tracks: trackCases(), venues: venueCases(),
 };
 writeFileSync(process.argv[2], JSON.stringify(fixtures));

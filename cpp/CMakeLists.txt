@@ -52,7 +52,7 @@ target_link_libraries(f1effects PUBLIC f1gfx)
 
 add_library(f1scene STATIC
   scene/barriers.cpp scene/camera_rig.cpp scene/car_field.cpp scene/car_model.cpp scene/cars.cpp scene/hdri_dome.cpp
-  scene/landmarks.cpp scene/particles.cpp scene/replay_scene.cpp scene/scatter.cpp scene/scene_report.cpp scene/scenery.cpp
+  scene/landmarks.cpp scene/liveries.cpp scene/particles.cpp scene/replay_scene.cpp scene/safety_car.cpp scene/scatter.cpp scene/scene_report.cpp scene/scenery.cpp
   scene/scenery_props.cpp scene/session.cpp scene/surface_library.cpp scene/terrain.cpp scene/track_mesh.cpp
   scene/track_objects.cpp scene/trackside.cpp scene/weather_fx.cpp)
 target_include_directories(f1scene PUBLIC scene)
@@ -60,7 +60,7 @@ target_include_directories(f1scene SYSTEM PRIVATE ${cgltf_SOURCE_DIR})
 target_link_libraries(f1scene PUBLIC f1effects nlohmann_json::nlohmann_json)
 
 # Playback, the timing tower's numbers and sound, shared by the desktop app and the tests
-add_library(f1player STATIC player/race_scenarios.cpp player/replay.cpp player/sound_snapshot.cpp player/synth.cpp)
+add_library(f1player STATIC player/race_scenarios.cpp player/replay.cpp player/sound_bank.cpp player/sound_player.cpp player/sound_snapshot.cpp)
 target_include_directories(f1player PUBLIC player)
 target_link_libraries(f1player PUBLIC f1scene)
 
@@ -105,7 +105,8 @@ if(SDL3_FOUND AND CURL_FOUND)
   target_include_directories(f1native PUBLIC native)
   target_link_libraries(f1native PUBLIC f1player imgui CURL::libcurl)
   target_compile_definitions(f1native PUBLIC
-    F1_CAR_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/../src/web/static/models/f1-car.glb")
+    F1_CAR_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/../src/web/static/models/cars.glb"
+    F1_SOUNDS="${CMAKE_CURRENT_SOURCE_DIR}/../src/web/static/sounds")
 
   add_executable(f1-replay-desktop native/main.cpp)
   target_link_libraries(f1-replay-desktop PRIVATE f1native)
@@ -130,7 +131,7 @@ if(NODE)
   if(NOT EMSCRIPTEN)
     add_executable(player_test tests/player_test.cpp)
     target_link_libraries(player_test PRIVATE f1player)
-    add_test(NAME player COMMAND player_test ${FIXTURES})
+    add_test(NAME player COMMAND player_test ${FIXTURES} ${CMAKE_CURRENT_SOURCE_DIR}/../src/web/static/sounds)
     set_tests_properties(player PROPERTIES FIXTURES_REQUIRED js_outputs)
   endif()
   set_tests_properties(make_fixtures PROPERTIES FIXTURES_SETUP js_outputs)

@@ -26,7 +26,7 @@ void check(const std::string& name, bool isOk, const std::string& detail = "") {
 /** The app with a pretend person in front of it. */
 class Desk {
  public:
-  Desk(const std::string& server, const std::string& settings) : window_(1440, 900, true), app(server, readModel(), settings), input_(app, hud) {
+  Desk(const std::string& server, const std::string& settings) : window_(1440, 900, true), app(server, readModel(), F1_SOUNDS, settings), input_(app, hud) {
     SDL_GL_SetSwapInterval(0);
   }
 
@@ -185,7 +185,8 @@ void checkMouse(Desk& desk) {
   desk.click("camera Orbit 3D");
   json before = desk.state();
   desk.drag(middle, {860, 430}, SDL_BUTTON_LEFT);
-  check("drag turns the camera", apart(before["camera"]["position"], desk.state()["camera"]["position"]) > 20);
+  const json turned = desk.state();
+  check("drag turns the camera", apart(before["camera"]["forward"], turned["camera"]["forward"]) > 0.2 && apart(before["camera"]["position"], turned["camera"]["position"]) > 5);
   before = desk.state();
   desk.drag(middle, {860, 430}, SDL_BUTTON_RIGHT);
   // The nearer the camera, the smaller the step
@@ -273,8 +274,13 @@ void checkPanels(Desk& desk) {
     const ImVec2 at = *desk.hud.find(slider);
     desk.drag({at.x - 20, at.y}, {at.x + 60, at.y}, SDL_BUTTON_LEFT);
   }
-  const json car = desk.state()["cars"][0];
-  check("elevation and car scale", desk.app.elevationScale == 4 && desk.app.carScale > 3 && std::abs(car["scale"].get<double>() - desk.app.carScale) < 1e-9, std::to_string(desk.app.elevationScale) + " " + std::to_string(desk.app.carScale));
+  const double closeUp = desk.state()["cars"][0]["scale"];
+  desk.app.setCamera(CameraMode::Orbit);
+  const double fromAfar = desk.state()["cars"][0]["scale"];
+  desk.app.setCamera(CameraMode::Chase);
+  desk.run(1);
+  check("cars near life size up close", closeUp > 1 && closeUp < 2, std::to_string(closeUp));
+  check("elevation and car scale", desk.app.elevationScale == 4 && desk.app.carScale > 3 && std::abs(fromAfar - desk.app.carScale) < 1e-9, std::to_string(desk.app.elevationScale) + " " + std::to_string(desk.app.carScale));
   const std::string year = std::to_string(desk.app.picker.year);
   check("race calendar", desk.waitFor([&] { return !desk.app.picker.events.empty(); }, 20) && desk.app.picker.round > 0, year + ", " + std::to_string(desk.app.picker.events.size()) + " races");
 }
@@ -432,7 +438,7 @@ int main(int count, char** arguments) {
     desk.run(3);
     save("app-rain");
     check("no OpenGL errors", desk.state()["glError"] == 0);
-    App again(arguments[1], {}, settings.string());
+    App again(arguments[1], {}, F1_SOUNDS, settings.string());
     check("volume is remembered", again.volume == desk.app.volume, std::to_string(again.volume));
   } catch (const std::exception& error) {
     check("the app runs", false, error.what());

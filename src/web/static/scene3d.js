@@ -11,7 +11,9 @@ import { ReplayParticles } from "./replay-particles.js";
 import { ReplaySparks } from "./replay-sparks.js";
 import { CarFleet } from "./car-fleet.js";
 import { loadCarParts, placeholderCarParts } from "./car-model.js";
-import { makeCarRig } from "./car-rig.js";
+import { DRS_CLOSED_RAD, DRS_OPEN_RAD, carSizeFor, isCloseUpCamera, makeCarRig, poseCarRig } from "./car-rig.js";
+import { liveryFor } from "./liveries.js";
+import { SafetyCar } from "./safety-car.js";
 import { HdriSky } from "./hdri-sky3d.js";
 import { SoftShadowRig } from "./soft-shadows3d.js";
 import { F1SuspensionRig, WHEEL_CORNERS, estimateCarDynamics } from "./suspension-physics.js";
@@ -23,6 +25,12 @@ const ROAD_NORMAL_SCALE = 0.8;
 const LAMP_RADIANCE = 5;
 const HEMI_SHARE_WITH_HDRI = 0.25;
 const DRS_OPEN_GLOW = 1.8;
+const WHEEL_SPIN_PER_METRE = 2.8; // radians
+const FOLLOW_CAMERAS = new Set(["chase", "onboard", "heli"]);
+const ORBIT_BEHIND_M = 12;
+const ORBIT_ABOVE_M = 5;
+const FOLLOW_SHARE = 0.8;
+const FOLLOW_JUMP_M = 25; // further than this in one frame is a jump along the timeline
 const DRY_ROAD_SHINE = 0.07;
 const WET_ROAD_SHINE = 0.85;
 const WATER_SHINE = 0.7;
@@ -107,41 +115,6 @@ function makeCheckeredTexture() {
   return tex;
 }
 
-function buildSafetyCarMesh() {
-  const group = new THREE.Group();
-  const silverMat = new THREE.MeshStandardMaterial({
-    color: 0xd8dee9,
-    metalness: 0.72,
-    roughness: 0.22,
-  });
-  const glassMat = new THREE.MeshStandardMaterial({
-    color: 0x111822,
-    metalness: 0.8,
-    roughness: 0.15,
-  });
-
-  const lower = new THREE.Mesh(new THREE.BoxGeometry(1.96, 0.56, 4.7), silverMat);
-  lower.position.set(0, 0.42, 0);
-  lower.castShadow = true;
-  group.add(lower);
-
-  const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.46, 2.2), glassMat);
-  cabin.position.set(0, 0.88, -0.2);
-  group.add(cabin);
-
-  const lightBarMat = new THREE.MeshBasicMaterial({ color: 0xffa000 });
-  const lightBar = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.12, 0.24), lightBarMat);
-  lightBar.position.set(0, 1.16, -0.15);
-  group.add(lightBar);
-
-  const beacon = new THREE.PointLight(0xffa000, 18, 35, 1.5);
-  beacon.position.set(0, 1.6, -0.15);
-  group.add(beacon);
-
-  group.userData = { lightBarMat, beacon };
-  return group;
-}
-
 export class F1Scene3D {
   constructor(container, onSelectDriver) {
     this.container = container;
@@ -204,17 +177,20 @@ export class F1Scene3D {
     this.showSuspension = true;
     this._simClock = 0;
     this._sculpting = false;
-    this._unitX = new THREE.Vector3(1, 0, 0);
-    this._strutDir = new THREE.Vector3();
 
     this.cinematic = new ReplayCinematic(this.renderer);
     this.cinematic.resize();
     this.particles = new ReplayParticles(this.scene);
     this.sparks = new ReplaySparks(this.scene);
     this.fleet = new CarFleet(this.scene);
-    this.fleet.setParts(placeholderCarParts());
+    this.safetyCar = new SafetyCar();
+    const setCarParts = (parts) => {
+      this.fleet.setParts(parts);
+      this.safetyCar.setParts(parts);
+    };
+    setCarParts(placeholderCarParts());
     loadCarParts()
-      .then((parts) => this.fleet.setParts(parts))
+      .then(setCarParts)
       .catch((err) => console.error("Car model unavailable, keeping the simple cars:", err));
     this.showCinematic = true;
     this._syncCloudLayers();
@@ -245,8 +221,7 @@ export class F1Scene3D {
     this.checkerTex = makeCheckeredTexture();
 
     this.carEntries = []; // { code, group, labelEl, labelObj, lastPos, forward }
-    this.scMesh = buildSafetyCarMesh();
-    this.scMesh.visible = false;
+    this.scMesh = this.safetyCar.group;
     const scDiv = document.createElement("div");
     scDiv.className = "sc-label-3d";
     scDiv.textContent = "SAFETY CAR";
@@ -256,7 +231,8 @@ export class F1Scene3D {
     this.scene.add(this.scMesh);
 
     this.elevScale = 2.0;
-    this.carScale = 2.2;
+    this.carScaleSetting = 2.2;
+    this.carScale = this.carScaleSetting;
     this.cameraMode = "orbit"; // orbit | chase | onboard | heli | top
     this.showTags = true;
     this.showDrsZones = true;
@@ -267,6 +243,7 @@ export class F1Scene3D {
     this.rawTrack = null;
     this.heliAngle = 0;
     this._smoothCamPos = new THREE.Vector3(0, 500, 700);
+    this._followedPos = new THREE.Vector3();
     this._smoothCamLook = new THREE.Vector3(0, 0, 0);
 
     // Reusable math scratch objects
@@ -637,7 +614,7 @@ export class F1Scene3D {
 
     driversMeta.forEach((drv, idx) => {
       const contactShadow = this.softShadows.createContactShadowMesh();
-      const meshGroup = makeCarRig(drv.color, contactShadow);
+      const meshGroup = makeCarRig(liveryFor(drv, idx), contactShadow);
       meshGroup.scale.setScalar(this.carScale);
 
       const labelEl = document.createElement("div");
@@ -680,6 +657,14 @@ export class F1Scene3D {
     this.selectDriver(Math.min(this.selectedDriverIdx, Math.max(0, driversMeta.length - 1)));
   }
 
+  /** The ring marks the selected car, except on cameras that follow it anyway. */
+  _markSelectedCar() {
+    const isMarked = !isCloseUpCamera(this.cameraMode);
+    this.carEntries.forEach((entry, i) => {
+      entry.group.userData.selRing.visible = isMarked && i === this.selectedDriverIdx;
+    });
+  }
+
   _handlePick(event) {
     const rect = this.renderer.domElement.getBoundingClientRect();
     this._pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
@@ -697,12 +682,12 @@ export class F1Scene3D {
     this.trailHistory = [];
     this.carEntries.forEach((entry, i) => {
       const sel = i === idx;
-      entry.group.userData.selRing.visible = sel;
       entry.labelEl.classList.toggle("selected", sel);
       if (sel) {
         this.trailLine.material.color.set(entry.color || "#00e5ff");
       }
     });
+    this._markSelectedCar();
   }
 
   setElevationScale(val) {
@@ -775,35 +760,6 @@ export class F1Scene3D {
     return { dist: Math.sqrt(bestDistSq), idx: bestIdx };
   }
 
-  _applySuspensionPose(ud, pose) {
-    ud.chassisGroup.position.y = pose.chassisHeave;
-    ud.chassisGroup.rotation.x = pose.chassisPitch;
-    ud.chassisGroup.rotation.z = pose.chassisRoll;
-
-    for (let i = 0; i < 4; i++) {
-      const c = WHEEL_CORNERS[i];
-      ud.wheelUprights[i].position.y = c.y + pose.wheelOffsets[i];
-      if (c.isFront) {
-        ud.steerGroups[i].rotation.y = pose.steerAngle;
-      }
-      const wb = ud.wishbones[i];
-      const chassisDeltaY = pose.chassisHeave - pose.chassisPitch * wb.z + pose.chassisRoll * wb.innerX;
-      const wheelDeltaY = pose.wheelOffsets[i];
-      this._placeWishbone(wb.upperArm, wb.innerX, wb.upperInnerY + chassisDeltaY, wb.outerX, wb.upperOuterY + wheelDeltaY, wb.z);
-      this._placeWishbone(wb.lowerArm, wb.innerX, wb.lowerInnerY + chassisDeltaY, wb.outerX, wb.lowerOuterY + wheelDeltaY, wb.z);
-    }
-  }
-
-  _placeWishbone(mesh, ix, iy, ox, oy, z) {
-    const dx = ox - ix;
-    const dy = oy - iy;
-    const len = Math.hypot(dx, dy) || 0.01;
-    mesh.position.set((ix + ox) * 0.5, (iy + oy) * 0.5, z);
-    mesh.scale.set(len, 1, 1);
-    this._strutDir.set(dx / len, dy / len, 0);
-    mesh.quaternion.setFromUnitVectors(this._unitX, this._strutDir);
-  }
-
   setShowHdriSky(show) {
     this.showHdriSky = Boolean(show);
     this.hdriSky.setEnabled(this.showHdriSky);
@@ -831,7 +787,7 @@ export class F1Scene3D {
       if (!this.showSuspension) {
         entry.suspension.reset();
         entry.lastPose = entry.suspension.getPose();
-        this._applySuspensionPose(entry.group.userData, entry.lastPose);
+        poseCarRig(entry.group, entry.lastPose);
       }
     }
   }
@@ -902,6 +858,14 @@ export class F1Scene3D {
   }
 
   setCarScale(val) {
+    this.carScaleSetting = val;
+    this._resizeCars();
+  }
+
+  /** Cars are drawn larger than life so they show up from afar, but close to life size up close. */
+  _resizeCars() {
+    const val = carSizeFor(this.cameraMode, this.carScaleSetting);
+    if (val === this.carScale) return;
     this.resetCinematicMotion();
     this.carScale = val;
     for (const entry of this.carEntries) {
@@ -911,8 +875,12 @@ export class F1Scene3D {
   }
 
   setCameraMode(mode) {
-    if (mode !== this.cameraMode) this.cinematic.resetMotion();
+    const previous = this.cameraMode;
+    if (mode !== previous) this.cinematic.resetMotion();
     this.cameraMode = mode;
+    this._resizeCars();
+    this._markSelectedCar();
+    if (mode === "orbit" && FOLLOW_CAMERAS.has(previous)) this._orbitSelectedCar(isCloseUpCamera(previous));
     this.controls.enabled = mode === "orbit" || mode === "top";
     if (mode === "top") {
       const span = this._circuitSpan || 1200;
@@ -920,6 +888,18 @@ export class F1Scene3D {
       this.camera.position.set(0, span * 1.05, 0.1);
       this.controls.update();
     }
+  }
+
+  /** Carries on from a camera that followed a car: turn around that car, from a few lengths away. */
+  _orbitSelectedCar(isTooClose) {
+    const car = this.carEntries[this.selectedDriverIdx];
+    if (!car?.visible) return;
+    this.controls.target.copy(car.pos);
+    if (isTooClose) {
+      this.camera.position.copy(car.pos).addScaledVector(car.forward, -ORBIT_BEHIND_M * this.carScale);
+      this.camera.position.y += ORBIT_ABOVE_M * this.carScale;
+    }
+    this.controls.update();
   }
 
   setShowTags(show) {
@@ -993,8 +973,8 @@ export class F1Scene3D {
       }
       // Flash amber lightbar
       const flash = Math.sin(performance.now() * 0.018) > 0;
-      this.scMesh.userData.lightBarMat.color.setHex(flash ? 0xffb300 : 0xff5500);
-      this.scMesh.userData.beacon.intensity = flash ? 28 : 6;
+      this.safetyCar.flash(flash);
+      this.safetyCar.roll(advancing ? (this._scSpeedKph / 3.6) * dtWall * WHEEL_SPIN_PER_METRE : 0);
     } else {
       this.scMesh.visible = false;
     }
@@ -1080,7 +1060,7 @@ export class F1Scene3D {
       }
 
       // Open DRS flap flat & glow green when DRS active
-      ud.drsFlap.rotation.x = drsState === 2 ? 0.03 : 0.38;
+      ud.drsFlap.rotation.x = drsState === 2 ? DRS_OPEN_RAD : DRS_CLOSED_RAD;
       if (drsState === 2) ud.colors.drs.setHex(0x1eea68).multiplyScalar(DRS_OPEN_GLOW);
       else ud.colors.drs.copy(ud.colors.paint);
 
@@ -1089,7 +1069,7 @@ export class F1Scene3D {
       if (brakePct > 25) ud.colors.brake.multiplyScalar(LAMP_RADIANCE);
 
       // Spin wheels proportional to car speed
-      const spinRad = speedMs * dtWall * 2.8;
+      const spinRad = speedMs * dtWall * WHEEL_SPIN_PER_METRE;
       for (const w of ud.wheels) {
         w.rotation.x += spinRad;
       }
@@ -1155,7 +1135,7 @@ export class F1Scene3D {
         surfaceTime: this._simClock + d * 0.37,
       });
       entry.lastPose = pose;
-      this._applySuspensionPose(ud, pose);
+      poseCarRig(entry.group, pose);
       this.softShadows.updateCarContactShadow(ud.contactShadow, pose.rideHeightDeltaM, atmosphere);
 
       // Imprint dynamic wheel ruts & displaced berms into trackside gravel/turf/shoulders
@@ -1286,35 +1266,42 @@ export class F1Scene3D {
   }
 
   _updateActiveCamera(sel, dt) {
-    const s = Math.max(1.0, this.carScale * 0.75);
+    const size = this.carScale;
     const damp = 1.0 - Math.exp(-8.5 * Math.min(dt, 0.1));
+    // Carry the camera along with the car, so that speed only pulls it back a little
+    const moved = this._vA.copy(sel.pos).sub(this._followedPos);
+    this._followedPos.copy(sel.pos);
+    if (this.cameraMode === "chase" && moved.length() < FOLLOW_JUMP_M) {
+      this._smoothCamPos.addScaledVector(moved, FOLLOW_SHARE);
+      this._smoothCamLook.addScaledVector(moved, FOLLOW_SHARE);
+    }
 
     if (this.cameraMode === "chase") {
       const desiredPos = this._vA
         .copy(sel.pos)
-        .addScaledVector(sel.forward, -13.5 * s)
-        .add(new THREE.Vector3(0, 4.8 * s, 0));
+        .addScaledVector(sel.forward, -8.4 * size)
+        .add(new THREE.Vector3(0, 2.8 * size, 0));
       const desiredLook = this._vB
         .copy(sel.pos)
-        .addScaledVector(sel.forward, 11.0 * s)
-        .add(new THREE.Vector3(0, 1.1 * s, 0));
+        .addScaledVector(sel.forward, 3.5 * size)
+        .add(new THREE.Vector3(0, 0.1 * size, 0));
 
       this._smoothCamPos.lerp(desiredPos, damp);
       this._smoothCamLook.lerp(desiredLook, damp);
       this.camera.position.copy(this._smoothCamPos);
       this.camera.lookAt(this._smoothCamLook);
     } else if (this.cameraMode === "onboard") {
-      // Halo / T-Cam POV mounted right above cockpit, subtly coupled to live suspension heave/pitch
-      const heaveLift = (sel.lastPose?.chassisHeave ?? 0) * this.carScale * 0.65;
+      // Where the broadcast camera sits, above the airbox, moving a little with the springs
+      const heaveLift = (sel.lastPose?.chassisHeave ?? 0) * size * 0.65;
       const pitchDip = (sel.lastPose?.chassisPitch ?? 0) * 18.0;
       const camPos = this._vA
         .copy(sel.pos)
-        .add(new THREE.Vector3(0, 1.08 * this.carScale + heaveLift, 0))
-        .addScaledVector(sel.forward, -0.1 * this.carScale);
+        .add(new THREE.Vector3(0, 1.16 * size + heaveLift, 0))
+        .addScaledVector(sel.forward, -0.42 * size);
       const lookPos = this._vB
         .copy(sel.pos)
-        .addScaledVector(sel.forward, 38.0)
-        .add(new THREE.Vector3(0, 0.72 * this.carScale - pitchDip, 0));
+        .addScaledVector(sel.forward, 30.0)
+        .add(new THREE.Vector3(0, -1.6 * size - pitchDip, 0));
       this.camera.position.copy(camPos);
       this.camera.lookAt(lookPos);
     } else if (this.cameraMode === "heli") {

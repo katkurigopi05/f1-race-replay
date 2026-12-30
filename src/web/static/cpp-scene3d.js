@@ -4,7 +4,7 @@
 import createReplayModule from "./cpp/f1-replay.js";
 import { WEBGL_UNAVAILABLE_MESSAGE, showViewportNotice } from "/static/viewport-fallback.js?v=6";
 
-const MODEL_URL = "/static/models/f1-car.glb";
+const MODEL_URL = "/static/models/cars.glb";
 const MAX_PIXEL_RATIO = 2;
 // Both lists follow the enums in cpp/scene
 const CAMERA_MODES = ["orbit", "chase", "onboard", "heli", "top"];

@@ -2,6 +2,7 @@
 #include "camera_rig.hpp"
 #include "car_field.hpp"
 #include "cinematic.hpp"
+#include "safety_car.hpp"
 #include "sky.hpp"
 #include "track_mesh.hpp"
 #include "trackside.hpp"
@@ -93,6 +94,9 @@ class ReplayScene {
  private:
   void rebuildTrack();
   void syncClouds();
+  void setCarParts(std::vector<CarPart> parts);
+  void resizeCars();
+  void markSelectedCar();
   void moveSafetyCar(const FrameCursor& cursor, double dt);
   void growTrail(const CarState& car);
   void light(double dt);
@@ -122,7 +126,7 @@ class ReplayScene {
   std::vector<Grandstand> stands_;
   std::array<bool, kFeatureCount> isOn_;
   double width_ = 1, height_ = 1;
-  double elevationScale_ = 2, carScale_ = 2.2, circuitSpan_ = 1200, clock_ = 0;
+  double elevationScale_ = 2, carScale_ = 2.2, carSize_ = 2.2, circuitSpan_ = 1200, clock_ = 0;
   int selected_ = 0;
   bool isSculpting_ = false;
   gfx::Vec2 pressedAt_;

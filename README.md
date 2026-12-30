@@ -160,6 +160,10 @@ cmake --build cpp/build --parallel
 python main.py --desktop
 ```
 
+**Sound** is off until you click the speaker in the playback bar or press **M**. It is made from real recordings: Formula cars at different revs, a V8 for the safety car, wind, rain, crowds and a helicopter. What you hear depends on the camera. See [THIRD_PARTY.md](./THIRD_PARTY.md) for who recorded them.
+
+**Car Scale** enlarges the cars so that you can find them from far away. The **Chase** and **Onboard** cameras draw them close to life size.
+
 **Cinematic** is on by default in the 3D display controls. It adds tyre spray in wet conditions, dust during hard braking on dry tracks, sunlit haze, motion blur, and color grading that adapts to the weather and time of day.
 
 **DEFAULT GUI MENU:** To use the new GUI menu system, you can simply run:

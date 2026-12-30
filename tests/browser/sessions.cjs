@@ -27,9 +27,14 @@ async function still(page, share, camera) {
     f1App.frameIndex = Math.floor(s * (f1App.meta.buffer_format.num_frames - 1));
   }, [share, camera]);
   await page.waitForTimeout(1200);
-  await page.evaluate((s) => {
+  // A pause freezes the springs as they are, which depends on the last frame a busy computer drew.
+  // A visit to the far end of the race while paused puts them at rest in both pages.
+  await page.evaluate(async (s) => {
+    const { num_frames: count } = f1App.meta.buffer_format;
     f1App.isPlaying = false;
-    f1App.frameIndex = Math.floor(s * (f1App.meta.buffer_format.num_frames - 1)) + 12;
+    f1App.frameIndex = s > 0.5 ? 0 : count - 1;
+    for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+    f1App.frameIndex = Math.floor(s * (count - 1)) + 12;
   }, share);
   await page.waitForTimeout(1500);
   return page.screenshot();

@@ -10,11 +10,33 @@ using gfx::NodePtr;
 
 namespace {
 
-constexpr Vec3 kDrsPivot{0, 0.93, -2.36};
-constexpr double kDrsClosed = 0.38, kDrsOpen = 0.03;
+constexpr Vec3 kDrsPivot{0, 0.832, -2.345};
+constexpr double kDrsClosed = 0.52, kDrsOpen = 0.06;
+constexpr double kCloseUpShare = 0.2;
 // Lamps are brighter than white, so they glow
 constexpr double kLampRadiance = 5, kDrsOpenGlow = 1.8;
 constexpr uint32_t kTyreColors[] = {0xff2d20, 0xffd500, 0xf4f4f6, 0x2ecc71, 0x0a84ff};  // soft, medium, hard, intermediate, wet
+
+/** A suspension arm of a left wheel, in metres from the wheel's centre; x is from the middle of the car. */
+struct Arm {
+  Vec3 chassis, wheel;
+};
+constexpr std::array<Arm, 6> kFrontArms{{
+    {{0.13, 0.14, 0.24}, {0.715, 0.135, 0.01}},  // upper wishbone
+    {{0.17, 0.17, -0.3}, {0.715, 0.135, -0.01}},
+    {{0.12, -0.05, 0.22}, {0.73, -0.125, 0.01}},  // lower wishbone
+    {{0.17, -0.02, -0.34}, {0.73, -0.125, -0.01}},
+    {{0.16, 0.15, -0.05}, {0.7, -0.1, 0}},  // pushrod
+    {{0.13, 0.05, 0.12}, {0.72, 0.045, 0.11}},  // track rod
+}};
+constexpr std::array<Arm, 6> kRearArms{{
+    {{0.1, 0.11, 0.26}, {0.61, 0.135, 0.01}},  // upper wishbone
+    {{0.07, 0.13, -0.2}, {0.61, 0.135, -0.01}},
+    {{0.12, -0.12, 0.28}, {0.62, -0.13, 0.01}},  // lower wishbone
+    {{0.08, -0.1, -0.22}, {0.62, -0.13, -0.01}},
+    {{0.12, 0.02, 0.1}, {0.6, 0.11, 0.02}},  // pullrod
+    {{0.06, 0, 0}, {0.62, 0, 0}},  // driveshaft
+}};
 
 NodePtr childAt(Node& parent, Vec3 position = {}) {
   const NodePtr node = parent.addGroup();
@@ -23,7 +45,7 @@ NodePtr childAt(Node& parent, Vec3 position = {}) {
 }
 
 NodePtr addSelectionRing(Node& parent) {
-  gfx::Geometry ring = gfx::ring(1.75, 2.15, 32);
+  gfx::Geometry ring = gfx::ring(3.05, 3.22, 64);
   ring.transform(gfx::compose({}, gfx::axisAngle({1, 0, 0}, -kPi / 2), {1, 1, 1}));
   const NodePtr node = parent.addMesh(gfx::share(std::move(ring)), gfx::share(Material{.shading = gfx::Shading::Unlit, .color = hex(0x00e5ff), .opacity = 0.85, .side = gfx::Side::Double, .isTransparent = true}));
   node->position.y = 0.05;
@@ -35,23 +57,32 @@ NodePtr addSelectionRing(Node& parent) {
 
 // ---- One car ----
 
-CarRig::CarRig(Node& parent, uint32_t teamColor, NodePtr shadow) : group(parent.addGroup()), contactShadow(std::move(shadow)), chassis_(group->addGroup()), drs_(childAt(*chassis_, kDrsPivot)) {
+double carSizeFor(CameraMode mode, double setting) {
+  return isCloseUp(mode) ? 1 + (setting - 1) * kCloseUpShare : setting;
+}
+
+CarRig::CarRig(Node& parent, const Livery& livery, NodePtr shadow) : group(parent.addGroup()), contactShadow(std::move(shadow)), chassis_(group->addGroup()), drs_(childAt(*chassis_, kDrsPivot)) {
   for (const WheelCorner& c : kWheelCorners) {
     Corner corner;
     corner.upright = childAt(*group, {c.x, c.y, c.z});
     corner.steer = corner.upright->addGroup();
     corner.spin = corner.steer->addGroup();
     corner.face = corner.spin->addGroup();
-    // The wheel model shows its outer face towards +X
-    if (c.side < 0) corner.face->rotation = gfx::axisAngle({0, 1, 0}, kPi);
-    corner.upperArm = group->addGroup();
-    corner.lowerArm = group->addGroup();
+    corner.duct = corner.steer->addGroup();
+    // The wheel and brake duct are modelled for the left side; turn them round on the right
+    if (c.side < 0) corner.face->rotation = corner.duct->rotation = gfx::axisAngle({0, 1, 0}, kPi);
+    for (NodePtr& arm : corner.arms) arm = group->addGroup();
     corners_.push_back(corner);
   }
   ring_ = addSelectionRing(*group);
   if (contactShadow) group->add(contactShadow);
-  const Color paint = hex(teamColor);
-  colors_ = {Color{}, paint, paint, gfx::offsetHsl(paint, 0.08, 0.1, 0.15), hex(0xcccccc), hex(0x2a0505)};
+  const auto set = [&](Tint tint, uint32_t color) { colors_[size_t(tint)] = hex(color); };
+  set(Tint::Paint, livery.paint);
+  set(Tint::Trim, livery.trim);
+  set(Tint::Accent, livery.accent);
+  set(Tint::Helmet, livery.helmet);
+  setTyre(-1);
+  setBraking(false);
   setDrsOpen(false);
 }
 
@@ -72,10 +103,12 @@ void CarRig::pose(const SuspensionPose& p) {
     const double wheelY = c.y + p.wheelOffsets[i];
     corner.upright->position.y = wheelY;
     if (c.isFront) corner.steer->rotation = gfx::axisAngle({0, 1, 0}, p.steerAngle);
-    const double innerX = c.side * 0.3, outerX = c.x - c.side * 0.18;
-    const double chassisY = c.y + p.chassisHeave - p.chassisPitch * c.z + p.chassisRoll * innerX;
-    placeArm(*corner.upperArm, {innerX, chassisY + 0.15, c.z}, {outerX, wheelY + 0.11, c.z});
-    placeArm(*corner.lowerArm, {innerX, chassisY - 0.13, c.z}, {outerX, wheelY - 0.11, c.z});
+    for (size_t k = 0; k < corner.arms.size(); k++) {
+      const Arm& arm = (c.isFront ? kFrontArms : kRearArms)[k];
+      const double innerX = c.side * arm.chassis.x, innerZ = c.z + arm.chassis.z;
+      const double chassisY = c.y + arm.chassis.y + p.chassisHeave - p.chassisPitch * innerZ + p.chassisRoll * innerX;
+      placeArm(*corner.arms[k], {innerX, chassisY, innerZ}, {c.side * arm.wheel.x, wheelY + arm.wheel.y, c.z + arm.wheel.z});
+    }
   }
 }
 
@@ -97,9 +130,13 @@ std::vector<const Node*> CarRig::anchors(Anchor anchor) const {
   if (anchor == Anchor::Chassis) return {chassis_.get()};
   if (anchor == Anchor::Drs) return {drs_.get()};
   std::vector<const Node*> out;
-  for (const Corner& c : corners_) {
-    if (anchor == Anchor::Wheel) out.push_back(c.face.get());
-    else out.insert(out.end(), {c.upperArm.get(), c.lowerArm.get()});
+  for (size_t i = 0; i < corners_.size(); i++) {
+    const Corner& c = corners_[i];
+    const bool isFront = kWheelCorners[i].isFront;
+    if (anchor == (isFront ? Anchor::WheelFront : Anchor::WheelRear)) out.push_back(c.face.get());
+    if (anchor == Anchor::DuctFront && isFront) out.push_back(c.duct.get());
+    if (anchor != Anchor::Arm) continue;
+    for (const NodePtr& arm : c.arms) out.push_back(arm.get());
   }
   return out;
 }
@@ -113,6 +150,8 @@ void CarFleet::setRigs(std::vector<const CarRig*> rigs) {
 
 void CarFleet::setParts(std::vector<CarPart> parts) {
   parts_ = std::move(parts);
+  // The car model also holds the safety car, whose parts have no place on these skeletons
+  std::erase_if(parts_, [](const CarPart& p) { return p.anchor == Anchor::Safety || p.anchor == Anchor::SafetyWheel; });
   rebuild();
 }
 
@@ -164,22 +203,6 @@ int CarFleet::pick(const gfx::Ray& ray) const {
     }
   }
   return best;
-}
-
-// ---- Safety car ----
-
-SafetyCar::SafetyCar(Node& parent) : group(parent.addGroup()) {
-  group->isVisible = false;
-  const NodePtr body = group->addMesh(gfx::share(gfx::box(1.96, 0.56, 4.7)), gfx::share(Material{.color = hex(0xd8dee9), .roughness = 0.22, .metalness = 0.72}));
-  gfx::shadowed(body, true, false)->position = {0, 0.42, 0};
-  group->addMesh(gfx::share(gfx::box(1.62, 0.46, 2.2)), gfx::share(Material{.color = hex(0x111822), .roughness = 0.15, .metalness = 0.8}))->position = {0, 0.88, -0.2};
-  lights_ = gfx::share(Material{.shading = gfx::Shading::Unlit, .color = hex(0xffa000)});
-  group->addMesh(gfx::share(gfx::box(1.25, 0.12, 0.24)), lights_)->position = {0, 1.16, -0.15};
-}
-
-void SafetyCar::flash(bool isBright) {
-  isBright_ = isBright;
-  lights_->color = hex(isBright ? 0xffb300 : 0xff5500);
 }
 
 }  // namespace f1
