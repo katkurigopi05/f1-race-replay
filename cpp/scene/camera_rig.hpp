@@ -19,6 +19,8 @@ class CameraRig {
   void setMode(CameraMode mode, double circuitSpan);
   CameraMode mode() const { return mode_; }
   bool isFree() const { return mode_ == CameraMode::Orbit || mode_ == CameraMode::Top; }
+  /** Carries on from a camera that followed a car: turn around it. @param isTooClose steps back a few lengths first */
+  void orbitAround(const CameraSubject& subject, bool isTooClose);
   /** Puts the whole circuit in view. */
   void frameCircuit(Vec3 target, double span);
   /** Null when there is no car to follow. */
@@ -31,7 +33,7 @@ class CameraRig {
   void glideTo(Vec3 position, Vec3 target, double positionShare, double targetShare);
 
   CameraMode mode_ = CameraMode::Orbit;
-  Vec3 smoothPosition_{0, 500, 700}, smoothTarget_;
+  Vec3 smoothPosition_{0, 500, 700}, smoothTarget_, followed_;
   double heliAngle_ = 0;
 };
 

@@ -18,9 +18,21 @@ async function checkWeather(page) {
   check("wet road and tyre spray", wettest.wetness > 0.3 && wettest.particles > 0, wettest);
 }
 
-async function checkSound(page) {
+/** Without its recordings the page says so, stays silent and can be asked again. */
+async function checkMissingRecording(page, errors) {
+  await page.route("**/sounds/f1-high.wav", (route) => route.fulfill({ status: 404, body: "" }));
   await page.click("#toggle-sound");
-  await page.waitForTimeout(400);
+  await page.waitForTimeout(1200);
+  const [text, isOn] = await page.evaluate(() => [document.getElementById("sound-scene").textContent, f1App.raceAudio.enabled]);
+  check("a missing recording is reported", !isOn && text.includes("f1-high.wav could not be loaded"), text);
+  await page.unroute("**/sounds/f1-high.wav");
+  for (const message of errors) if (/f1-high|404/.test(message)) errors.delete(message);
+}
+
+async function checkSound(page, errors) {
+  await checkMissingRecording(page, errors);
+  await page.click("#toggle-sound");
+  await page.waitForFunction(() => f1App.raceAudio.isReady, null, { timeout: 8000 });
   check("speaker turns sound on", await page.evaluate(() => f1App.raceAudio.ctx?.state === "running"));
   await page.evaluate(() => {
     const { ctx, master } = f1App.raceAudio;
@@ -145,7 +157,7 @@ async function checkContextLoss(page) {
 run(async () => {
   const { browser, page, errors } = await open({ flags: [...["--enable-gpu", "--ignore-gpu-blocklist", "--autoplay-policy=no-user-gesture-required"], ...(process.platform === "darwin" ? ["--use-angle=metal"] : [])] });
   await checkWeather(page);
-  await checkSound(page);
+  await checkSound(page, errors);
   await checkSafetyCar(page);
   await checkSuspension(page);
   await checkMotionBlur(page);

@@ -36,8 +36,10 @@ export class CarFleet {
     }
     this.meshes = [];
     if (!this.rigs.length) return;
-    this.meshes = this.parts.map((part) => {
-      const perCar = this.rigs[0].userData.anchors[part.anchor].length;
+    // The car model also holds the safety car, whose parts have no place on these rigs
+    const { anchors } = this.rigs[0].userData;
+    this.meshes = this.parts.filter((part) => anchors[part.anchor]).map((part) => {
+      const perCar = anchors[part.anchor].length;
       const mesh = new THREE.InstancedMesh(part.geometry, part.material, this.rigs.length * perCar);
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       if (part.tint) {

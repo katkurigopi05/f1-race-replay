@@ -1,6 +1,6 @@
 // What the replay should sound like at this moment, given the camera view: which cars
 // you hear, how loud, from which side, at what pitch, plus wind, rain, crowd and rotor
-// noise. Pure maths, no Web Audio: race-audio.js turns the mix into sound.
+// noise. Pure maths, no Web Audio: race-audio.js plays the mix from recordings.
 //
 // Each camera view is a different microphone ("soundscape"):
 //   Orbit 3D  - a trackside mic where the camera looks; zooming out widens what it hears
@@ -51,7 +51,7 @@ const ENGINE_FULL_SPEED = 2;
 const ENGINE_SILENT_SPEED = 8;
 
 // Volume bar (0-100 %): squared so equal steps sound like equal changes, and above
-// unity near the top because the synthesised mix is quiet next to other audio
+// unity near the top because the mix is quiet next to other audio
 export const DEFAULT_VOLUME_PERCENT = 80;
 const MAX_VOLUME_GAIN = 2.5;
 
@@ -155,7 +155,7 @@ export function assignVoices(previous, candidates, slots) {
 const throttleShare = (throttle) => clamp(finiteOr(throttle, 0) / 100, 0, 1);
 // Off the throttle an engine is quieter and duller
 const throttleGain = (share) => 0.55 + 0.45 * share;
-const throttleCutoff = (share) => 900 + 5200 * share;
+const throttleCutoff = (share) => 1600 + 12400 * share;
 // Distance takes the top end off a sound
 const airCutoff = (d, ref) => 600 + 15400 / (1 + d / (ref * 3));
 
@@ -185,21 +185,15 @@ function spatialVoice(id, kind, baseFrequency, share, source, mic, micVelocity, 
   };
 }
 
-function crowdLevel(stands, mic, cars) {
-  if (!mic || !stands?.length) return 0;
-  let nearest = null;
-  let nearestD = Infinity;
-  for (const stand of stands) {
-    const d = distance(stand, mic);
-    if (d < nearestD) {
-      nearestD = d;
-      nearest = stand;
-    }
-  }
-  const proximity = CROWD_REF_M / (CROWD_REF_M + nearestD);
-  // The crowd at that stand gets louder as cars go past it
+/** How close the nearest grandstand is (0-1), and how much the cars there excite it (0-1). */
+function crowdNear(stands, mic, cars) {
+  if (!mic || !stands?.length) return { proximity: 0, excitement: 0 };
+  const nearest = stands.reduce((best, stand) => (distance(stand, mic) < distance(best, mic) ? stand : best));
   const passing = cars.filter((c) => c.pos && distance(c.pos, nearest) < CROWD_EXCITEMENT_RADIUS_M).length;
-  return proximity * (0.45 + 0.55 * Math.min(1, passing / CROWD_FULL_EXCITEMENT_CARS));
+  return {
+    proximity: CROWD_REF_M / (CROWD_REF_M + distance(nearest, mic)),
+    excitement: Math.min(1, passing / CROWD_FULL_EXCITEMENT_CARS),
+  };
 }
 
 /**
@@ -239,6 +233,7 @@ export function mixSoundscape(snap) {
   const engineLevel = scape.engineLevel;
   const levelled = engines.map((e) => ({ ...e, gain: e.gain * engineLevel })).sort((a, b) => b.gain - a.gain);
 
+  const { proximity, excitement } = crowdNear(snap.stands, mic, running);
   const heroSpeed = hero ? Math.max(0, finiteOr(hero.speedKph, 0)) : 0;
   return {
     label: scape.label,
@@ -248,7 +243,8 @@ export function mixSoundscape(snap) {
     ambience: {
       wind: scape.wind * Math.min(1, (heroSpeed / WIND_FULL_KPH) ** 2),
       rain: scape.rain * clamp(finiteOr(snap.rain, 0), 0, 1),
-      crowd: scape.crowd * crowdLevel(snap.stands, mic, running),
+      crowd: scape.crowd * proximity * (0.45 + 0.55 * excitement),
+      cheer: scape.crowd * proximity * excitement,
       rotor: scape.rotor,
     },
   };

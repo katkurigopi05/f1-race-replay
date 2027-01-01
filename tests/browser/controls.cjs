@@ -73,13 +73,24 @@ async function checkSliders(page) {
     await page.$eval(`#${id}`, (e, v) => { e.value = v; e.dispatchEvent(new Event("input")); }, value);
     await page.waitForTimeout(500);
   }
-  const { cars, glError } = await state(page);
+  // Close cameras draw the cars near life size; the slider's size is for the others
+  const selected = await page.evaluate(() => f1App.selectedDriverIdx);
+  await page.click("[data-cam=chase]");
+  await page.waitForTimeout(900);
+  const chase = await state(page);
+  check("cars near life size up close", chase.cars[selected].scale > 1 && chase.cars[selected].scale < 2, chase.cars[selected].scale);
+  await page.click("[data-cam=orbit]");
+  await page.waitForTimeout(300);
+  const { cars, glError, camera } = await state(page);
+  const [toCar, ahead] = [cars[selected].pos.map((v, i) => v - camera.position[i]), camera.forward];
+  const away = Math.hypot(...toCar);
+  check("orbit carries on around the followed car", away > 15 && away < 120 && toCar.reduce((sum, v, i) => sum + v * ahead[i], 0) / away > 0.8, away);
   const heights = await page.evaluate(() => {
     const { floats, meta, frameIndex, selectedDriverIdx } = f1App;
     const { slots_per_frame: slots, floats_per_slot: size } = meta.buffer_format;
     return floats[(Math.floor(frameIndex) * slots + 1 + selectedDriverIdx) * size + 1];
   });
-  const car = cars[await page.evaluate(() => f1App.selectedDriverIdx)];
+  const car = cars[selected];
   check("elevation and car scale", car.scale === 3.6 && Math.abs(car.pos[1] - heights * 4) < 1.5 && glError === 0, { y: car.pos[1], data: heights });
 }
 

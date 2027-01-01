@@ -14,7 +14,7 @@ One C++20 code base gives three results:
 | `gfx/` | A small renderer: shaders, materials, shadows, sky lighting |
 | `effects/` | Bloom, reflections, global illumination, clouds, motion blur, color grading |
 | `scene/` | The replay's scene: track, cars, scenery, weather, cameras |
-| `player/` | Playback, timing tower numbers and the sound synthesiser |
+| `player/` | Playback, timing tower numbers and the sound, played from the recordings in `src/web/static/sounds` |
 | `native/` | The desktop app: window, panels, mouse and keys, sound output, talking to the server |
 | `web/` | What JavaScript can call |
 

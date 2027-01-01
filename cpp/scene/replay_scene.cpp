@@ -39,8 +39,8 @@ ReplayScene::ReplayScene()
   scene_.fillColor = hex(0x5588ff);
   scene_.fillIntensity = 0.55;
   weather_.setGradientSkyVisible(false);
-  cars_.setParts(placeholderCarParts(surfaces_));
-  safetyCar_.group->scale = {carScale_, carScale_, carScale_};
+  setCarParts(placeholderCarParts(surfaces_));
+  safetyCar_.group->scale = {carSize_, carSize_, carSize_};
   syncClouds();
 }
 
@@ -53,14 +53,19 @@ void ReplayScene::resize(double width, double height, double pixelRatio) {
   cinematic_.resize();
 }
 
-void ReplayScene::setCarModel(std::span<const uint8_t> glb) { cars_.setParts(loadCarParts(glb, surfaces_)); }
+void ReplayScene::setCarModel(std::span<const uint8_t> glb) { setCarParts(loadCarParts(glb, surfaces_)); }
+
+void ReplayScene::setCarParts(std::vector<CarPart> parts) {
+  safetyCar_.setParts(parts);
+  cars_.setParts(std::move(parts));
+}
 
 void ReplayScene::load(const Session& session) {
   session_ = session;
   const Bounds& b = session.bounds;
   circuitSpan_ = std::max({200.0, b.maxX - b.minX, b.maxZ - b.minZ});
   stands_ = planGrandstands(session.track);
-  cars_.rebuild(session, carScale_);
+  cars_.rebuild(session, carSize_);
   std::vector<gfx::NodePtr> movers{safetyCar_.group};
   for (const auto& car : cars_.cars()) movers.push_back(car->rig.group);
   cinematic_.setMovers(std::move(movers));
@@ -122,8 +127,15 @@ void ReplayScene::syncClouds() {
 }
 
 void ReplayScene::setCameraMode(CameraMode mode) {
-  if (mode != cameras_.mode()) cinematic_.resetMotion();
+  const CameraMode previous = cameras_.mode();
+  if (mode != previous) cinematic_.resetMotion();
   cameras_.setMode(mode, circuitSpan_);
+  resizeCars();
+  markSelectedCar();
+  const bool wasFollowing = previous != CameraMode::Orbit && previous != CameraMode::Top;
+  if (mode != CameraMode::Orbit || !wasFollowing || selected_ < 0 || size_t(selected_) >= cars().size()) return;
+  const CarState& car = *cars()[size_t(selected_)];
+  if (car.isVisible) cameras_.orbitAround({car.position, car.forward, carSize_}, isCloseUp(previous));
 }
 
 void ReplayScene::setElevationScale(double scale) {
@@ -136,10 +148,24 @@ void ReplayScene::setElevationScale(double scale) {
 }
 
 void ReplayScene::setCarScale(double scale) {
-  resetMotion();
   carScale_ = scale;
-  cars_.setScale(scale);
-  safetyCar_.group->scale = {scale, scale, scale};
+  resizeCars();
+}
+
+/** Cars are drawn larger than life so they show up from afar, but close to life size up close. */
+void ReplayScene::resizeCars() {
+  const double size = carSizeFor(cameras_.mode(), carScale_);
+  if (size == carSize_) return;
+  resetMotion();
+  carSize_ = size;
+  cars_.setScale(size);
+  safetyCar_.group->scale = {size, size, size};
+}
+
+/** The ring marks the selected car, except on cameras that follow it anyway. */
+void ReplayScene::markSelectedCar() {
+  const bool isMarked = !isCloseUp(cameras_.mode());
+  for (size_t i = 0; i < cars().size(); i++) cars()[i]->rig.setSelected(isMarked && int(i) == selected_);
 }
 
 void ReplayScene::selectDriver(int index) {
@@ -147,10 +173,9 @@ void ReplayScene::selectDriver(int index) {
   selected_ = index;
   trailPoints_.clear();
   for (size_t i = 0; i < cars().size(); i++) {
-    const bool isSelected = int(i) == index;
-    cars()[i]->rig.setSelected(isSelected);
-    if (isSelected) trail_->mesh->material->color = hex(cars()[i]->color);
+    if (int(i) == index) trail_->mesh->material->color = hex(cars()[i]->color);
   }
+  markSelectedCar();
 }
 
 void ReplayScene::resetMotion() {
@@ -214,8 +239,9 @@ void ReplayScene::moveSafetyCar(const FrameCursor& c, double dt) {
     safetyCar_.forward = forward;
   }
   safetyCar_.flash(std::sin(clock_ * 18) > 0);
+  safetyCar_.roll(safetyCar_.speedKph / 3.6 * dt * kWheelSpinPerMetre);
   const gfx::Node& body = *safetyCar_.group;
-  scene_.lamp = {body.position + gfx::rotate(body.rotation, Vec3{0, SafetyCar::kLampHeight, -0.15} * carScale_), hex(0xffa000), safetyCar_.isBright() ? 28.0 : 6.0, SafetyCar::kLampRange, SafetyCar::kLampDecay};
+  scene_.lamp = {body.position + gfx::rotate(body.rotation, Vec3{0, SafetyCar::kLampHeight, -0.15} * carSize_), hex(0xffa000), safetyCar_.isBright() ? 28.0 : 6.0, SafetyCar::kLampRange, SafetyCar::kLampDecay};
 }
 
 const CarState* ReplayScene::followed() const {
@@ -226,7 +252,7 @@ const CarState* ReplayScene::followed() const {
 void ReplayScene::growTrail(const CarState& car) {
   if (!hasFeature(Feature::Trail)) return;
   if (trailPoints_.empty() || distance(trailPoints_.back(), car.position) > std::sqrt(2.5)) {
-    trailPoints_.push_back(car.position + Vec3{0, 0.35 * carScale_, 0});
+    trailPoints_.push_back(car.position + Vec3{0, 0.35 * carSize_, 0});
     if (trailPoints_.size() > kTrailPoints) trailPoints_.erase(trailPoints_.begin());
   }
   gfx::Geometry& g = *trail_->mesh->geometry;
@@ -281,7 +307,7 @@ void ReplayScene::update(const FrameWindow& window, double frameIndex, double dt
 
   const CarState* car = followed();
   if (car) growTrail(*car);
-  const CameraSubject subject = car ? CameraSubject{car->position, car->forward, carScale_, car->pose.chassisHeave, car->pose.chassisPitch} : CameraSubject{};
+  const CameraSubject subject = car ? CameraSubject{car->position, car->forward, carSize_, car->pose.chassisHeave, car->pose.chassisPitch} : CameraSubject{};
   cameras_.update(car ? &subject : nullptr, dt);
   light(dt);
   const Atmosphere& a = atmosphere();

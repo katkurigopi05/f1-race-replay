@@ -5,9 +5,11 @@
 
 namespace f1 {
 
+constexpr double kWheelSpinPerMetre = 2.8;  // radians
+
 /** One driver's car: its skeleton, springs and where it was in the last frame. */
 struct CarState {
-  CarState(gfx::Node& parent, const Driver& driver, gfx::NodePtr contactShadow);
+  CarState(gfx::Node& parent, const Driver& driver, const Livery& livery, gfx::NodePtr contactShadow);
 
   Driver driver;
   uint32_t color;
